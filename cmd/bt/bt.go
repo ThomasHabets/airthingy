@@ -1,10 +1,11 @@
 /*
 *
 current_values_uuid = UUID('b42e2a68-ade7-11e4-89d3-123b93f75cba')
-    command_uuid        = UUID('b42e2d06-ade7-11e4-89d3-123b93f75cba')    # "Access Control Point" Characteristic
-    sensor_record_uuid  = UUID('b42e2fc2-ade7-11e4-89d3-123b93f75cba')
-https://sifter.org/~simon/journal/ims/20191210/AirthingsWavePlusBtle.py
 
+	command_uuid        = UUID('b42e2d06-ade7-11e4-89d3-123b93f75cba')    # "Access Control Point" Characteristic
+	sensor_record_uuid  = UUID('b42e2fc2-ade7-11e4-89d3-123b93f75cba')
+
+https://sifter.org/~simon/journal/ims/20191210/AirthingsWavePlusBtle.py
 */
 package main
 
@@ -18,16 +19,63 @@ import (
 	"time"
 
 	"github.com/paypal/gatt"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/push"
 	log "github.com/sirupsen/logrus"
 	"tinygo.org/x/bluetooth"
 )
 
 var (
-	dev     = flag.String("dev", "", "")
-	scan    = flag.Bool("scan", false, "")
-	logfile = flag.String("log", "", "")
+	dev          = flag.String("dev", "", "")
+	scan         = flag.Bool("scan", false, "")
+	logfile      = flag.String("log", "", "")
+	promPush     = flag.String("prometheus", "", "Prometheus push gateway URL")
+	promInstance = flag.String("prometheus_instance", "", "Instance name")
+
+	reg         = prometheus.NewRegistry()
+	temperature = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "temperature",
+		Help: "Temperature in celsius.",
+	})
+	humidity = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "humidity",
+		Help: "Humidity in percent.",
+	})
+	radonShort = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "radon_short",
+		Help: "Short term radon in Bq/m3.",
+	})
+	radonLong = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "radon_long",
+		Help: "Long term radon in Bq/m3.",
+	})
+	pressure = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "pressure",
+		Help: "Pressure in mBar.",
+	})
+	co2 = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "co2",
+		Help: "CO2 ppm.",
+	})
+	voc = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "voc",
+		Help: "Volatile organic compounds in ppb.",
+	})
 )
+
 var adapter = bluetooth.DefaultAdapter
+
+type Data struct {
+	Timestamp   int64   `json:"timestamp"`
+	Serial      string  `json:"serial"`
+	Humidity    float32 `json:"humidity"`
+	RadonShort  int     `json:"radon_short"`
+	RadonLong   int     `json:"radon_long"`
+	Temperature float32 `json:"temperature"`
+	Pressure    float32 `json:"pressure"`
+	CO2         int     `json:"co2"`
+	VOC         int     `json:"voc"`
+}
 
 func logLine(s string) error {
 	if *logfile != "" {
@@ -46,11 +94,28 @@ func logLine(s string) error {
 	return nil
 }
 
+func prometheusPush(data *Data) {
+	temperature.Set(float64(data.Temperature))
+	humidity.Set(float64(data.Humidity))
+	radonShort.Set(float64(data.RadonShort))
+	radonLong.Set(float64(data.RadonLong))
+	pressure.Set(float64(data.Pressure))
+	voc.Set(float64(data.VOC))
+
+	if err := push.New(*promPush, "airthingy").Grouping("instance", *promInstance).Grouping("serial", data.Serial).Gatherer(reg).Push(); err != nil {
+		log.Errorf("Failed to push to prometheus: %v", err)
+	}
+}
+
 func main() {
 	flag.Parse()
 	if flag.NArg() > 0 {
 		log.Fatalf("Trailing args on command line: %q", flag.Args())
 	}
+	if *promPush != "" && *promInstance == "" {
+		log.Fatalf("-prometheus requires -prometheus_instance")
+	}
+	reg.MustRegister(temperature, humidity, radonShort, radonLong, pressure, voc)
 
 	serviceUUID, err := bluetooth.ParseUUID("b42e1c08-ade7-11e4-89d3-123b93f75cba")
 	if err != nil {
@@ -296,17 +361,6 @@ func main() {
 				fmt.Printf("CO2: %d\n", co2)
 				fmt.Printf("VOC: %d\n", voc)
 			} else {
-				type Data struct {
-					Timestamp   int64   `json:"timestamp"`
-					Serial      string  `json:"serial"`
-					Humidity    float32 `json:"humidity"`
-					RadonShort  int     `json:"radon_short"`
-					RadonLong   int     `json:"radon_long"`
-					Temperature float32 `json:"temperature"`
-					Pressure    float32 `json:"pressure"`
-					CO2         int     `json:"co2"`
-					VOC         int     `json:"voc"`
-				}
 				data := Data{
 					Timestamp:   time.Now().Unix(),
 					Serial:      model + serial,
@@ -321,6 +375,9 @@ func main() {
 				b, err := json.Marshal(&data)
 				if err != nil {
 					log.Fatal(err)
+				}
+				if *promPush != "" {
+					prometheusPush(&data)
 				}
 				if err := logLine(string(b)); err != nil {
 					log.Fatalf("Logging: %v", err)
