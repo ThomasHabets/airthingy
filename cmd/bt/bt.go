@@ -100,6 +100,7 @@ func prometheusPush(data *Data) {
 	radonShort.Set(float64(data.RadonShort))
 	radonLong.Set(float64(data.RadonLong))
 	pressure.Set(float64(data.Pressure))
+	co2.Set(float64(data.CO2))
 	voc.Set(float64(data.VOC))
 
 	if err := push.New(*promPush, "airthingy").Grouping("instance", *promInstance).Grouping("serial", data.Serial).Gatherer(reg).Push(); err != nil {
@@ -115,7 +116,7 @@ func main() {
 	if *promPush != "" && *promInstance == "" {
 		log.Fatalf("-prometheus requires -prometheus_instance")
 	}
-	reg.MustRegister(temperature, humidity, radonShort, radonLong, pressure, voc)
+	reg.MustRegister(temperature, humidity, radonShort, radonLong, pressure, co2, voc)
 
 	serviceUUID, err := bluetooth.ParseUUID("b42e1c08-ade7-11e4-89d3-123b93f75cba")
 	if err != nil {
